@@ -12,7 +12,13 @@ Pipeline:
 
 Usage:
   export GOOGLE_PLACES_API_KEY=...
-  python prospection_annonceurs.py --panneaux inventaire_panneaux.csv --sortie data/
+  python prospection_annonceurs.py --panneaux inventaire_panneaux.csv --sortie data/ \
+      --exclure data/deja_contactes.csv [--smtp --expediteur moi@exemple.fr]
+
+Before drafting, every email is checked: addresses listed in the --exclure
+files are skipped (already contacted, bounced, opted out), and domains with
+no mail server are dropped. With --smtp, each mailbox is also tested against
+the recipient server; this needs outbound port 25, which many networks block.
 
 Places responses are cached in <sortie>/cache_places/, so re-running the
 script does not pay again for queries already made.
@@ -27,7 +33,10 @@ import json
 import math
 import os
 import re
+import smtplib
+import socket
 import time
+import uuid
 from collections import Counter
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
@@ -458,6 +467,103 @@ def rediger(prospect, panneau, secteur):
 
 
 # --------------------------------------------------------------------------
+# Email checks before sending
+# --------------------------------------------------------------------------
+DOH_URL = "https://dns.google/resolve"
+
+
+def _dns(nom, type_):
+    r = requests.get(DOH_URL, params={"name": nom, "type": type_}, timeout=10)
+    r.raise_for_status()
+    data = r.json()
+    return data.get("Status"), [a["data"] for a in data.get("Answer", [])]
+
+
+def serveurs_mx(domaine):
+    """Return (status, mx_hosts). status: ok | sans_messagerie | inconnu."""
+    try:
+        statut, reponses = _dns(domaine, "MX")
+        mx = sorted(
+            (int(a.split()[0]), a.split()[1].rstrip("."))
+            for a in reponses
+            if len(a.split()) == 2
+        )
+        hotes = [h for _, h in mx if h]
+        if hotes:
+            return "ok", hotes
+        if statut == 3:  # NXDOMAIN: the domain does not exist
+            return "sans_messagerie", []
+        # RFC 5321: without MX, mail goes to the A record
+        _, a = _dns(domaine, "A")
+        return ("ok", [domaine]) if a else ("sans_messagerie", [])
+    except (requests.RequestException, ValueError):
+        return "inconnu", []
+
+
+def smtp_boite_existe(email, hotes, expediteur):
+    """Ask the recipient server whether the mailbox exists (needs port 25).
+
+    Returns True, False, or None when the answer is not reliable (port
+    blocked, greylisting, or a catch-all domain that accepts everything).
+    """
+    domaine = email.split("@", 1)[1]
+    for hote in hotes[:2]:
+        try:
+            with smtplib.SMTP(hote, 25, timeout=12) as s:
+                s.ehlo_or_helo_if_needed()
+                s.mail(expediteur)
+                code, _ = s.rcpt(email)
+                faux = f"{uuid.uuid4().hex[:12]}@{domaine}"
+                code_faux, _ = s.rcpt(faux)
+            if code_faux == 250:
+                return None  # catch-all: cannot tell
+            if code == 250:
+                return True
+            if code in (550, 551, 553):
+                return False
+            return None
+        except (OSError, smtplib.SMTPException, socket.timeout):
+            continue
+    return None
+
+
+def verifier_emails(emails, cache_fichier, smtp=False, expediteur=""):
+    """Check each email once; results are cached by email."""
+    cache = json.loads(cache_fichier.read_text()) if cache_fichier.exists() else {}
+    domaines = {}
+    for e in sorted(set(emails) - set(cache)):
+        dom = e.split("@", 1)[1]
+        if dom not in domaines:
+            domaines[dom] = serveurs_mx(dom)
+        statut, hotes = domaines[dom]
+        if statut == "sans_messagerie":
+            cache[e] = "domaine sans messagerie"
+        elif statut == "inconnu":
+            cache[e] = "non verifie (dns)"
+        elif smtp and dom not in WEBMAILS:
+            ok = smtp_boite_existe(e, hotes, expediteur)
+            cache[e] = {True: "ok (smtp)", False: "boite inexistante"}.get(
+                ok, "ok (domaine)"
+            )
+        else:
+            cache[e] = "ok (domaine)"
+    cache_fichier.write_text(json.dumps(cache, ensure_ascii=False, indent=0))
+    return cache
+
+
+def charger_exclusions(chemins):
+    """Emails to skip: already contacted, bounced, or opted out.
+
+    Accepts any text/CSV file; every email address found in it is excluded.
+    """
+    exclus = set()
+    for chemin in chemins:
+        texte = Path(chemin).read_text(encoding="utf-8-sig", errors="ignore")
+        exclus |= {e.lower() for e in EMAIL_RE.findall(texte)}
+    return exclus
+
+
+# --------------------------------------------------------------------------
 # Pipeline
 # --------------------------------------------------------------------------
 def main():
@@ -468,6 +574,23 @@ def main():
         "--secteurs", default=",".join(SECTEURS), help="comma-separated sector keys"
     )
     ap.add_argument("--sans-email-scan", action="store_true")
+    ap.add_argument(
+        "--exclure",
+        nargs="*",
+        default=[],
+        help="fichiers listant les emails a ne pas recontacter (deja contactes, "
+        "rejetes, desinscrits)",
+    )
+    ap.add_argument(
+        "--smtp",
+        action="store_true",
+        help="teste aussi l'existence de chaque boite (port 25 ouvert requis)",
+    )
+    ap.add_argument(
+        "--expediteur",
+        default="",
+        help="adresse utilisee pour le test SMTP (MAIL FROM)",
+    )
     args = ap.parse_args()
 
     cle = os.environ.get("GOOGLE_PLACES_API_KEY")
@@ -563,6 +686,25 @@ def main():
         if p["email"] and any(x in p["site"] for x in SITES_SANS_EMAIL):
             p["email"], p["note_email"] = "", "site plateforme, pas d'email direct"
 
+    # 4b. Skip people already contacted, then check the remaining addresses
+    exclus = charger_exclusions(args.exclure)
+    for p in prospects:
+        p["verif_email"] = ""
+        if p["email"] and p["email"].lower() in exclus:
+            p["email"], p["note_email"] = "", "deja contacte ou rejete"
+    a_verifier = [p["email"] for p in prospects if p["email"]]
+    print(f"Verification de {len(set(a_verifier))} emails...")
+    verifs = verifier_emails(
+        a_verifier, sortie / "cache_verif_emails.json", args.smtp, args.expediteur
+    )
+    for p in prospects:
+        if not p["email"]:
+            continue
+        p["verif_email"] = verifs.get(p["email"], "")
+        if p["verif_email"] in ("domaine sans messagerie", "boite inexistante"):
+            p["note_email"] = f"email ecarte: {p['email']} ({p['verif_email']})"
+            p["email"] = ""
+
     # 5. Draft messages and export
     prospects.sort(
         key=lambda p: (
@@ -577,6 +719,7 @@ def main():
         "secteur",
         "nom",
         "email",
+        "verif_email",
         "telephone",
         "adresse",
         "site",
@@ -610,6 +753,7 @@ def main():
                 "secteur": s["libelle"],
                 "nom": p["nom"],
                 "email": p["email"],
+                "verif_email": p["verif_email"],
                 "telephone": p["telephone"],
                 "adresse": p["adresse"],
                 "site": p["site"],

@@ -115,7 +115,8 @@ SECTEURS = {
         "priorite": 2,
         "accroche": (
             "Un panneau à proximité fait connaître votre établissement et vos "
-            "spécialités auprès des patients du secteur."
+            "soins auprès de la clientèle du secteur, qui choisit souvent le "
+            "centre le plus proche de chez elle."
         ),
     },
     "ecole": {
@@ -127,6 +128,11 @@ SECTEURS = {
             "Les inscriptions et les journées portes ouvertes se jouent entre "
             "janvier et avril. Un panneau à proximité rappelle votre "
             "établissement aux familles du secteur pendant toute cette période."
+        ),
+        "accroche_auto_ecole": (
+            "Le choix d'une auto-école se fait d'abord sur la proximité et la "
+            "notoriété locale. Un panneau sur le trajet quotidien de vos futurs "
+            "élèves et de leurs parents vous place en premier dans leur esprit."
         ),
     },
     "franchise": {
@@ -441,6 +447,24 @@ def _de(lieu):
     return ("d'" if lieu[:1].lower() in "aeiouyhéèêâ" else "de ") + lieu
 
 
+AUTO_ECOLE = re.compile(
+    r"(auto|moto)[- ]?[ée]cole|[ée]cole de conduite|permis|conduite", re.I
+)
+# French doctors and dentists may not advertise (codes de déontologie):
+# never pitch a billboard to them.
+PROFESSION_MEDICALE = re.compile(
+    r"\b(dr|docteur|m[ée]decin|dentist|dentaire|orthodont|chirurg|kin[ée]|"
+    r"ost[ée]opath|infirmi|pharmac|radiolog|cabinet m[ée]dical)",
+    re.I,
+)
+
+
+def _accroche(prospect, secteur):
+    if "accroche_auto_ecole" in secteur and AUTO_ECOLE.search(prospect["nom"]):
+        return secteur["accroche_auto_ecole"]
+    return secteur["accroche"]
+
+
 def rediger(prospect, panneau, secteur):
     dist = phrase_distance(prospect["distance_km"])
     objet = f"{prospect['nom']} : un panneau publicitaire {dist} de chez vous"
@@ -456,7 +480,7 @@ def rediger(prospect, panneau, secteur):
         "Bonjour,\n\n"
         f"Nous disposons d'un {description_panneau(panneau)}, {dist} de votre "
         "établissement.\n\n"
-        f"{secteur['accroche']}\n\n"
+        f"{_accroche(prospect, secteur)}\n\n"
         f"{prix}\n\n"
         "Si cela vous intéresse, je vous envoie un photomontage avec votre "
         "visuel sur le panneau, sans engagement.\n\n"
@@ -655,6 +679,16 @@ def main():
                 "panneau": best,
             }
         )
+
+    # 2b. Health sector: drop medical professions, who may not advertise
+    prospects = [
+        p
+        for p in prospects
+        if not (
+            p["secteur"] == "sante"
+            and PROFESSION_MEDICALE.search(f"{p['nom']} {p['categorie_google']}")
+        )
+    ]
 
     # 3. National chains: same website domain on 3 or more locations
     domaines = Counter(

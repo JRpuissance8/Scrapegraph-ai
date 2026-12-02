@@ -240,6 +240,9 @@ def charger_panneaux(chemin):
         for r in csv.DictReader(f, delimiter=";"):
             if not r["latitude"]:
                 continue
+            # a billboard marked "complet" or "vendu" is never proposed
+            if re.search(r"complet|vendu|lou[ée]", r.get("disponibilite", ""), re.I):
+                continue
             r["lat"], r["lng"] = float(r["latitude"]), float(r["longitude"])
             panneaux.append(r)
     return panneaux

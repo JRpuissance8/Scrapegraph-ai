@@ -485,10 +485,14 @@ def rediger(prospect, panneau, secteur):
         "établissement.\n\n"
         f"{_accroche(prospect, secteur)}\n\n"
         f"{prix}\n\n"
-        "Si cela vous intéresse, je vous envoie un photomontage avec votre "
-        "visuel sur le panneau, sans engagement.\n\n"
+        # ending on a question invites replies, the best deliverability signal
+        "Voulez-vous que je vous envoie un photomontage avec votre logo sur "
+        "le panneau, sans engagement ?\n\n"
         "Bien cordialement,\n\n"
-        f"{SIGNATURE}"
+        f"{SIGNATURE}\n\n"
+        # opt-out line required for B2B cold email in France (CNIL)
+        "Si vous ne souhaitez plus recevoir de message de ma part, répondez "
+        "simplement STOP."
     ).replace("\n\n\n\n", "\n\n")
     return objet, corps
 

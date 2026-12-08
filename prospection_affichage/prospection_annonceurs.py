@@ -468,6 +468,38 @@ def _accroche(prospect, secteur):
     return secteur["accroche"]
 
 
+# Traffic sentence thresholds (vehicles per day, both directions)
+TRAFIC_MIN_COMPTAGE = 5000  # measured by the road operator
+TRAFIC_MIN_ESTIMATION = 10000  # modelled estimate, quoted only when high
+
+
+def _arrondi_bas(n):
+    """Round down so the email never overstates: 23 872 -> 23 000."""
+    pas = 1000 if n >= 10000 else 500
+    return f"{(n // pas) * pas:,}".replace(",", " ")
+
+
+def phrase_trafic(panneau):
+    """Optional sentence on daily traffic, from the inventory columns
+    'trafic_jour' and 'trafic_source' ('comptage' or 'estimation')."""
+    try:
+        n = int(float(panneau.get("trafic_jour") or 0))
+    except ValueError:
+        return ""
+    source = panneau.get("trafic_source", "")
+    if source == "comptage" and n >= TRAFIC_MIN_COMPTAGE:
+        return (
+            f" Plus de {_arrondi_bas(n)} véhicules empruntent cet axe chaque "
+            "jour (comptage routier officiel)."
+        )
+    if source == "estimation" and n >= TRAFIC_MIN_ESTIMATION:
+        return (
+            f" Selon les estimations de trafic de la Métropole, plus de "
+            f"{_arrondi_bas(n)} véhicules empruntent cet axe chaque jour."
+        )
+    return ""
+
+
 def rediger(prospect, panneau, secteur):
     dist = phrase_distance(prospect["distance_km"])
     objet = f"{prospect['nom']} : un panneau publicitaire {dist} de chez vous"
@@ -482,7 +514,7 @@ def rediger(prospect, panneau, secteur):
     corps = (
         "Bonjour,\n\n"
         f"Nous disposons d'un {description_panneau(panneau)}, {dist} de votre "
-        "établissement.\n\n"
+        f"établissement.{phrase_trafic(panneau)}\n\n"
         f"{_accroche(prospect, secteur)}\n\n"
         f"{prix}\n\n"
         # ending on a question invites replies, the best deliverability signal

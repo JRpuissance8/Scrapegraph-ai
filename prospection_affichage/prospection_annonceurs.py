@@ -457,7 +457,7 @@ AUTO_ECOLE = re.compile(
 # never pitch a billboard to them.
 PROFESSION_MEDICALE = re.compile(
     r"\b(dr|docteur|m[ée]decin|dentist|dentaire|orthodont|chirurg|kin[ée]|"
-    r"ost[ée]opath|infirmi|pharmac|radiolog|cabinet m[ée]dical)",
+    r"ost[ée]opath|infirmi|pharmac|radiolog|(cabinet|centre) m[ée]dical)",
     re.I,
 )
 
@@ -645,6 +645,12 @@ def main():
         "rejetes, desinscrits)",
     )
     ap.add_argument(
+        "--distance-max-km",
+        type=float,
+        default=None,
+        help="ne garde que les annonceurs a moins de cette distance d'un panneau",
+    )
+    ap.add_argument(
         "--smtp",
         action="store_true",
         help="teste aussi l'existence de chaque boite (port 25 ouvert requis)",
@@ -701,6 +707,8 @@ def main():
         )
         d = distance_km(loc["latitude"], loc["longitude"], best["lat"], best["lng"])
         if d > SECTEURS[cle_s]["rayon_km"]:
+            continue
+        if args.distance_max_km is not None and d > args.distance_max_km:
             continue
         prospects.append(
             {

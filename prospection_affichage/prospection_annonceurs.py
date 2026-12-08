@@ -422,7 +422,7 @@ def phrase_distance(km):
 def description_panneau(p):
     morceaux = []
     if p["surface_m2"]:
-        morceaux.append(f"{p['surface_m2']} m²")
+        morceaux.append(f"{p['surface_m2'].replace('.', ',')} m²")
     if p["eclaire"].lower().startswith("oui"):
         morceaux.append("éclairé")
     lieu = re.sub(r",?\s*France$", "", (p["adresse"] or p["commune"]).strip())
